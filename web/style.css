@@ -1707,3 +1707,76 @@ fieldset textarea { width: 100%; background: var(--input-bg); }
   background: #10b981;
   display: inline-block;
 }
+
+.ssh-servers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ssh-server-empty {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.04));
+}
+
+.ssh-server-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(100px, 0.9fr) minmax(135px, 1.2fr) 74px minmax(150px, 1.2fr) minmax(170px, 1.6fr) auto;
+  gap: 8px;
+  align-items: end;
+  padding: 10px;
+  border: 1px solid var(--border, #333);
+  border-radius: 8px;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.06));
+}
+
+.ssh-field {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  gap: 4px;
+  margin: 0;
+  color: var(--muted);
+}
+
+.ssh-field input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.ssh-pw-wrap {
+  display: flex;
+  flex-direction: row;
+  gap: 4px;
+  align-items: center;
+}
+
+.ssh-row-actions {
+  display: flex;
+  flex-direction: row;
+  gap: 6px;
+  align-items: center;
+}
+
+.ssh-default-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-blue);
+  background: var(--accent-blue-bg);
+  border: 1px solid var(--accent-blue);
+  white-space: nowrap;
+}
+
+@media (max-width: 980px) {
+  .ssh-server-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

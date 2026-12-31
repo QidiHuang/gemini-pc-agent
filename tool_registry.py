@@ -64,7 +64,7 @@ class ToolRegistry:
 
     @classmethod
     def _register_builtins(cls) -> None:
-        """Register all 62 built-in tools with explicit risk tiers and scope metadata."""
+        """Register all 70 built-in tools with explicit risk tiers and scope metadata."""
         builtins: list[ToolSpec] = [
             # System tools
             ToolSpec("get_system_info", "System", RiskTier.READ_ONLY, ScopeKind.NONE, read_only_hint=True),
@@ -149,6 +149,18 @@ class ToolRegistry:
             ToolSpec("agent_bootstrap", "Context", RiskTier.READ_ONLY, ScopeKind.NONE, read_only_hint=True),
             ToolSpec("prompt_list", "Context", RiskTier.READ_ONLY, ScopeKind.NONE, read_only_hint=True),
             ToolSpec("prompt_get", "Context", RiskTier.READ_ONLY, ScopeKind.NONE, read_only_hint=True),
+
+            # CodeBuddy
+            ToolSpec("codebuddy_run", "CodeBuddy", RiskTier.MUTATING, ScopeKind.SHELL, path_args=("cwd",), mutates_state=True, read_only_hint=False),
+
+            # Dev Server
+            ToolSpec("remote_exec", "Dev Server", RiskTier.MUTATING, ScopeKind.NETWORK, mutates_state=True, read_only_hint=False),
+            ToolSpec("remote_list_dir", "Dev Server", RiskTier.READ_ONLY, ScopeKind.NETWORK, mutates_state=False, read_only_hint=True),
+            ToolSpec("remote_read_file", "Dev Server", RiskTier.READ_ONLY, ScopeKind.NETWORK, mutates_state=False, read_only_hint=True),
+            ToolSpec("remote_write_file", "Dev Server", RiskTier.MUTATING, ScopeKind.NETWORK, mutates_state=True, read_only_hint=False),
+            ToolSpec("remote_edit_file", "Dev Server", RiskTier.MUTATING, ScopeKind.NETWORK, mutates_state=True, read_only_hint=False),
+            ToolSpec("remote_search_code", "Dev Server", RiskTier.READ_ONLY, ScopeKind.NETWORK, mutates_state=False, read_only_hint=True),
+            ToolSpec("remote_transfer", "Dev Server", RiskTier.MUTATING, ScopeKind.FILE, path_args=("local_path",), mutates_state=True, read_only_hint=False),
         ]
 
         with cls._lock:

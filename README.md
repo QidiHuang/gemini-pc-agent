@@ -13,7 +13,7 @@ Gemini Web (gemini.google.com)                 Your Browser (localhost ONLY)
 Tailscale Funnel / Serve (or Cloudflare)       Local Admin Dashboard (admin.py)
         │  → http://127.0.0.1:8767                     │  (admin-token.txt + CSRF + TOTP)
         ▼                                              │
-WindowsPCAgent (server.py — 62 MCP tools on Windows / 60 on Linux) ◄── config.json ──► watchdog.py
+WindowsPCAgent (server.py — 70 MCP tools on Windows / 68 on Linux) ◄── config.json ──► watchdog.py
         │                                                       (auto-restart + scheduler)
         ▼
 Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
@@ -23,7 +23,7 @@ Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
 
 ## Key Features
 
-- **62 Built-in MCP Tools (Windows) / 60 (Linux) + 4 Resources + 3 Prompts** *(inspect live via `GET /health` or `--doctor`)*:
+- **70 Built-in MCP Tools (Windows) / 68 (Linux) + 4 Resources + 3 Prompts** *(inspect live via `GET /health` or `--doctor`)*:
   - **Shell & Background Jobs**: `run_command` (PowerShell/cmd on Windows; bash/sh on Linux), `start_job`, `get_job_output`, `list_jobs`, `stop_job`
   - **Files & Images**: `read_file` (line ranges + mtime cache), `edit_file` (partial patch), `write_file`, `write_template_file`, `read_image`, `list_directory`, `search_files`, `delete_path`, `move_path`
   - **Screen & UI Automation**: `take_screenshot` (multi-monitor, region, window, coordinate grid overlay, JPEG/resize), `get_screen_info`, `inspect_ui` *(Windows-only UIA)*, `click_element` *(Windows-only UIA)*
@@ -32,6 +32,8 @@ Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
   - **Git & System Power**: `git_status`, `git_diff`, `git_branch`, `git_commit`, `get_system_info`, `list_processes`, `kill_process`, `open_application`, `prevent_sleep`, `get_battery_info`, `set_volume`, `lock_screen`
   - **Obsidian Vault (Native)**: `obsidian_list`, `obsidian_search`, `obsidian_read`, `obsidian_write` (strict vault confinement + Undo snapshots)
   - **Context & Prompt Library**: `agent_bootstrap` (loads `AGENT_RULES.md`, `memory.md` summary, live OS/arch/display runtime info & `prompts.json` catalog metadata via MCP tool result), `prompt_list`, `prompt_get`
+  - **CodeBuddy CLI**: `codebuddy_run` (run CodeBuddy CLI tasks from the agent)
+  - **Dev Server (Remote Execution)**: `remote_exec`, `remote_list_dir`, `remote_read_file`, `remote_write_file`, `remote_edit_file`, `remote_search_code`, `remote_transfer`
   - **Productivity**: `notify_user` (Windows Toast / Linux notify-send / ntfy), `memory_read`, `memory_write`
   - **MCP Resources**: `pc://system/summary`, `pc://memory`, `pc://logs/recent`, `pc://agent/rules`
   - **MCP Prompts**: `daily_health_check`, `safe_workspace_cleanup`, `agent_bootstrap`

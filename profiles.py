@@ -116,7 +116,12 @@ def save_custom_profile(name: str, description: str = "") -> dict[str, Any]:
         "default_policy": str(sec.get("default_policy", "allow")),
         "require_approval": bool(sec.get("require_approval", False)),
         "tool_policy": dict(sec.get("tool_policy") or {}),
-        "access_scope": dict(sec.get("access_scope") or {"mode": "full", "allowed_projects": [], "allowed_apps": [], "restrict_global_gui": True}),
+        "access_scope": {
+            **copy.deepcopy(sec.get("access_scope") or {"mode": "full", "allowed_projects": [], "allowed_apps": [], "allowed_ssh_servers": [], "restrict_global_gui": True}),
+            "allowed_ssh_servers": copy.deepcopy(
+                (sec.get("access_scope") or {}).get("allowed_ssh_servers") or []
+            ),
+        },
         "agent_persona": str(feat.get("agent_persona", "coding") or "coding"),
     }
     customs = _load_custom_profiles()
@@ -147,18 +152,21 @@ def apply_profile(profile_id: str) -> dict[str, Any]:
         cur_scope = dict(sec.get("access_scope") or {})
         projects = list(cur_scope.get("allowed_projects") or [])
         apps = list(cur_scope.get("allowed_apps") or [])
+        ssh_servers = copy.deepcopy(list(cur_scope.get("allowed_ssh_servers") or []))
         mode_rule = str(target.get("access_scope_mode") or "full")
         
         if mode_rule == "preserve":
             # read_only: keep existing mode, do NOT widen to full
             # Only ensure restrict_global_gui is True for safety
             cur_scope.setdefault("restrict_global_gui", True)
+            cur_scope["allowed_ssh_servers"] = ssh_servers
             sec["access_scope"] = cur_scope
         elif mode_rule in ("project", "project_if_configured"):
             # M7-P1 (F-02): Never fall back to 'full' when allowed_projects is empty.
             cur_scope["mode"] = "project"
             cur_scope["allowed_projects"] = projects
             cur_scope["allowed_apps"] = apps
+            cur_scope["allowed_ssh_servers"] = ssh_servers
             cur_scope.setdefault("restrict_global_gui", True)
             sec["access_scope"] = cur_scope
         else:
@@ -166,6 +174,7 @@ def apply_profile(profile_id: str) -> dict[str, Any]:
             cur_scope["mode"] = new_mode
             cur_scope["allowed_projects"] = projects
             cur_scope["allowed_apps"] = apps
+            cur_scope["allowed_ssh_servers"] = ssh_servers
             cur_scope.setdefault("restrict_global_gui", True)
             sec["access_scope"] = cur_scope
     else:

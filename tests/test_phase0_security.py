@@ -35,6 +35,7 @@ import config as cfg
 import platform_os as pos
 import security
 import server as mcp_server
+import tool_registry as tr
 from tools import context_tools, productivity
 
 FAILS = 0
@@ -175,7 +176,11 @@ async def run_phase0_checks() -> int:
             names = {t.name for t in tools}
             expected_names = set(capabilities.filter_available_builtin_names())
             if pos.IS_WINDOWS:
-                check("AC1: All 62 built-in tools registered on Windows", len(tools) == 62, f"count={len(tools)}")
+                # codebuddy_run and remote_* tools are dynamically capability-gated
+                # (dev_server is False in isolated DEFAULT_CONFIG), so compare against
+                # the capability-filtered set and verify the full static registry.
+                check("AC1: Visible tools match platform capabilities", set(names) == expected_names, f"count={len(tools)} expected={len(expected_names)}")
+                check("AC1: All 70 built-in tools in registry", len(tr.ToolRegistry.list_all()) == 70, f"count={len(tr.ToolRegistry.list_all())}")
             else:
                 check("AC1: Windows-only UIA tools hidden on non-Windows", "inspect_ui" not in names and "click_element" not in names)
                 check("AC1: Visible tools match platform capabilities", names == expected_names, f"count={len(tools)} expected={len(expected_names)}")

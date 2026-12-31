@@ -56,6 +56,7 @@ import config as cfg
 import platform_os as pos
 import security
 import server as mcp_server
+import tool_registry as tr
 from tools import context_tools, productivity
 
 from mcp import ClientSession
@@ -798,7 +799,11 @@ async def run_isolated_integration_checks() -> None:
             names = {t.name for t in tools}
             expected_names = set(capabilities.filter_available_builtin_names())
             if pos.IS_WINDOWS:
-                check("Isolated MCP tool count == 62", len(tools) == 62, f"count={len(tools)}")
+                # codebuddy_run and remote_* tools are dynamically capability-gated
+                # (dev_server is False in isolated DEFAULT_CONFIG), so compare against
+                # the capability-filtered set and verify the full static registry.
+                check("Isolated MCP tool count matches capabilities", set(names) == expected_names, f"count={len(tools)} expected={len(expected_names)}")
+                check("Isolated registry has 70 built-in tools", len(tr.ToolRegistry.list_all()) == 70, f"count={len(tr.ToolRegistry.list_all())}")
             else:
                 check("Isolated Linux hides Windows UIA tools", "inspect_ui" not in names and "click_element" not in names)
                 check("Isolated MCP tool count matches capabilities", names == expected_names, f"count={len(tools)} expected={len(expected_names)}")
@@ -983,7 +988,7 @@ async def run_live_readonly_checks(mcp_token: str, admin_token: str) -> None:
             await session.initialize()
             tools = (await session.list_tools()).tools
             names = {t.name for t in tools}
-            expected_min = 62 if pos.IS_WINDOWS else len(capabilities.filter_available_builtin_names())
+            expected_min = 70 if pos.IS_WINDOWS else len(capabilities.filter_available_builtin_names())
             check(f"Live RO: MCP tool count >= {expected_min}", len(tools) >= expected_min, f"count={len(tools)}")
             for required_tool in ("agent_bootstrap", "prompt_list", "prompt_get", "memory_read", "memory_write", "obsidian_list"):
                 check(f"Live RO: MCP exposes {required_tool}", required_tool in names)

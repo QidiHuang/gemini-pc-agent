@@ -10,6 +10,7 @@ Provides one authoritative capability map used identically by:
 from __future__ import annotations
 
 import importlib.util
+import os
 import platform
 import shutil
 import socket
@@ -39,7 +40,73 @@ TOOL_CAPABILITY_REQUIREMENTS: dict[str, str] = {
     "press_key": "mouse_keyboard",
     "clipboard": "clipboard",
     "clipboard_image": "clipboard",
+    "codebuddy_run": "codebuddy",
+    "remote_exec": "dev_server",
+    "remote_list_dir": "dev_server",
+    "remote_read_file": "dev_server",
+    "remote_write_file": "dev_server",
+    "remote_edit_file": "dev_server",
+    "remote_search_code": "dev_server",
+    "remote_transfer": "dev_server",
 }
+
+
+def _safe_load_config(config_data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return provided config data, or load config safely with a fallback to an empty dict."""
+    if config_data is not None:
+        return config_data
+    try:
+        loaded = cfg.load()
+        return loaded if isinstance(loaded, dict) else {}
+    except Exception:
+        return {}
+
+
+def _get_nested_dict(data: dict[str, Any], *keys: str) -> dict[str, Any]:
+    """Traverse nested dict keys and return an empty dict when a level is missing or invalid."""
+    current: Any = data
+    for key in keys:
+        if not isinstance(current, dict):
+            return {}
+        current = current.get(key)
+    return current if isinstance(current, dict) else {}
+
+
+def _probe_codebuddy_available(
+    which_fn: Callable[[str], str | None],
+    is_windows: bool,
+    config_data: dict[str, Any],
+) -> bool:
+    """Probe whether the CodeBuddy CLI is available without spawning subprocesses or network calls."""
+    cb_cfg = _get_nested_dict(config_data, "dev_tools", "codebuddy")
+    executable = str(cb_cfg.get("executable", "") or "").strip()
+    if executable:
+        if Path(os.path.expanduser(executable)).is_file():
+            return True
+        return bool(which_fn(executable))
+    if is_windows:
+        if which_fn("codebuddy.cmd") or which_fn("codebuddy"):
+            return True
+        appdata = os.environ.get("APPDATA", "")
+        if appdata:
+            npm_cb = Path(appdata) / "npm" / "codebuddy.cmd"
+            if npm_cb.is_file():
+                return True
+        return False
+    return bool(which_fn("codebuddy"))
+
+
+def _probe_dev_server_available(
+    which_fn: Callable[[str], str | None],
+    config_data: dict[str, Any],
+    is_windows: bool = False,
+) -> bool:
+    """Probe whether an SSH client and at least one allowed SSH server are available."""
+    has_client = bool(which_fn("ssh")) or (is_windows and bool(which_fn("plink")))
+    if not has_client:
+        return False
+    _, servers = cfg.get_allowed_ssh_servers(config_data)
+    return bool(servers)
 
 
 def _default_has_module(mod_name: str) -> bool:
@@ -58,6 +125,9 @@ def detect_platform_capabilities(
     which_fn: Callable[[str], str | None] | None = None,
     has_module_fn: Callable[[str], bool] | None = None,
     autostart_backend: str | None = None,
+    config_data: dict[str, Any] | None = None,
+    has_codebuddy: bool | None = None,
+    has_dev_server: bool | None = None,
 ) -> dict[str, Any]:
     """Detect active platform & desktop capabilities with optional test overrides."""
     is_win = pos.IS_WINDOWS if is_windows is None else bool(is_windows)
@@ -199,6 +269,18 @@ def detect_platform_capabilities(
     else:
         auto_backend = "systemd_user" if which("systemctl") else "xdg_autostart"
 
+    cfg_data = _safe_load_config(config_data)
+    cb_ok = (
+        bool(has_codebuddy)
+        if has_codebuddy is not None
+        else _probe_codebuddy_available(which, is_win, cfg_data)
+    )
+    ds_ok = (
+        bool(has_dev_server)
+        if has_dev_server is not None
+        else _probe_dev_server_available(which, cfg_data, is_win)
+    )
+
     return {
         "os_family": os_family,
         "os_label": os_label,
@@ -216,6 +298,8 @@ def detect_platform_capabilities(
         "notifications": notifications,
         "notification_backend": notification_backend,
         "autostart_backend": auto_backend,
+        "codebuddy": cb_ok,
+        "dev_server": ds_ok,
     }
 
 
@@ -270,7 +354,7 @@ def build_node_summary(
 ) -> dict[str, Any]:
     """Build unified node identity + platform + capability summary for `/health` and Dashboard."""
     c = config_data if config_data is not None else cfg.load()
-    cap_map = caps if caps is not None else get_platform_capabilities()
+    cap_map = caps if caps is not None else detect_platform_capabilities(config_data=c)
     try:
         autostart_info = pos.autostart_status(base_dir)
     except Exception:

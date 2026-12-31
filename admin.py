@@ -669,10 +669,41 @@ async def api_config_put(request: Request) -> JSONResponse:
 
     old_cfg = cfg.load(force=True)
     merged_payload = _merge_config_patch(old_cfg, body)
+
+    # Snapshot raw SSH entries (which may contain secrets) before sanitizing.
+    raw_ssh_entries = None
+    raw_security = body.get("security")
+    if isinstance(raw_security, dict):
+        raw_scope = raw_security.get("access_scope")
+        if isinstance(raw_scope, dict):
+            raw_list = raw_scope.get("allowed_ssh_servers")
+            if isinstance(raw_list, list):
+                raw_ssh_entries = copy.deepcopy(raw_list)
+
+    # Strip secret fields from merged SSH entries so config.json never stores them.
+    merged_scope = ((merged_payload.get("security") or {}).get("access_scope"))
+    if isinstance(merged_scope, dict) and isinstance(merged_scope.get("allowed_ssh_servers"), list):
+        for entry in merged_scope["allowed_ssh_servers"]:
+            if isinstance(entry, dict):
+                entry.pop("password", None)
+                entry.pop("clear_password", None)
+                entry.pop("has_password", None)
+
     try:
         saved = cfg.save(merged_payload)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+
+    if raw_ssh_entries is not None:
+        final_names = {
+            entry["name"]
+            for entry in (
+                ((saved.get("security") or {}).get("access_scope") or {}).get("allowed_ssh_servers")
+                or []
+            )
+            if isinstance(entry, dict) and entry.get("name")
+        }
+        cfg.update_ssh_secrets_from_entries(raw_ssh_entries, final_names)
 
     try:
         watchdog.sync_runtime_from_config(base_dir=cfg.CONFIG_FILE.parent)

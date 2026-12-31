@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import errno
 import hashlib
 import hmac
@@ -55,6 +56,7 @@ HARD_PROTECTED_FILENAMES = {
     "admin-totp.txt",
     "oauth_store.json",
     "oauth-password.txt",
+    "ssh-secrets.json",
 }
 
 # Phase 0 Package 2: Three-layer protected paths
@@ -73,6 +75,7 @@ _CANONICAL_PROTECTED_RELATIVE = {
     "admin-totp.txt",
     "oauth_store.json",
     "oauth-password.txt",
+    "ssh-secrets.json",
     "AGENT_RULES.md",
     "GEMINI.md",
     "public-url.txt",
@@ -324,6 +327,7 @@ _FILE_AND_GIT_TOOLS = {
     "git_diff",
     "git_branch",
     "git_commit",
+    "remote_transfer",
 }
 _SHELL_TOOLS = {"run_command", "start_job"}
 _WINDOW_TITLE_TOOLS = {
@@ -362,11 +366,23 @@ def get_access_scope(config_data: dict[str, Any] | None = None) -> dict[str, Any
         mode = "project"
     projects = [str(p).strip() for p in (scope.get("allowed_projects") or []) if str(p).strip()]
     apps = [str(a).strip() for a in (scope.get("allowed_apps") or []) if str(a).strip()]
+    ssh_servers: list[Any] = []
+    for item in (scope.get("allowed_ssh_servers") or []):
+        if isinstance(item, dict):
+            entry = copy.deepcopy(item)
+            for secret_key in ("password", "clear_password", "has_password"):
+                entry.pop(secret_key, None)
+            ssh_servers.append(entry)
+        else:
+            s = str(item).strip()
+            if s:
+                ssh_servers.append(s)
     restrict_gui = bool(scope.get("restrict_global_gui", True))
     return {
         "mode": mode,
         "allowed_projects": projects,
         "allowed_apps": apps,
+        "allowed_ssh_servers": ssh_servers,
         "restrict_global_gui": restrict_gui,
     }
 
@@ -664,11 +680,16 @@ def check_access_scope(tool_name: str, arguments: dict[str, Any]) -> tuple[bool,
         if not project_active:
             audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=file_blocked_in_app_mode")
             return False, f"ERROR: '{tool_name}' is blocked in 'app' scope mode. Switch to 'project', 'combined', or 'full'.", args
-        path_fields = (
-            ("source", "destination")
-            if tool_name == "move_path"
-            else (("root",) if tool_name == "search_files" else (("repo_path",) if tool_name.startswith("git_") else ("path",)))
-        )
+        if tool_name == "move_path":
+            path_fields = ("source", "destination")
+        elif tool_name == "remote_transfer":
+            path_fields = ("local_path",)
+        elif tool_name == "search_files":
+            path_fields = ("root",)
+        elif tool_name.startswith("git_"):
+            path_fields = ("repo_path",)
+        else:
+            path_fields = ("path",)
         for fld in path_fields:
             raw = str(args.get(fld, "")).strip()
             if not raw or raw == ".":
@@ -693,6 +714,22 @@ def check_access_scope(tool_name: str, arguments: dict[str, Any]) -> tuple[bool,
         if not ok_cmd:
             audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=cmd_path_escape")
             return False, msg_cmd, args
+        return True, "", args
+
+    if tool_name == "codebuddy_run":
+        if not project_active:
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} reason=codebuddy_blocked_in_app_mode")
+            return False, f"ERROR: '{tool_name}' is blocked in 'app' scope mode. Switch to 'project', 'combined', or 'full'.", args
+        cwd = str(args.get("cwd") or "").strip()
+        if not cwd:
+            c = cfg.load()
+            codebuddy_cfg = (c.get("dev_tools") or {}).get("codebuddy") or {}
+            default_cwd = str(codebuddy_cfg.get("default_cwd") or "").strip()
+            cwd = default_cwd or projects[0]
+            args["cwd"] = cwd
+        if not _path_in_projects(cwd, projects):
+            audit_log("scope_blocked", f"tool={tool_name} mode={mode} cwd={cwd}")
+            return False, f"ERROR: Working directory '{cwd}' is outside allowed_projects ({projects}).", args
         return True, "", args
 
     # --- App / GUI scope rules ---
@@ -1262,7 +1299,40 @@ def _active_agent_secrets() -> list[tuple[str, str]]:
                     secrets_list.append((fname, val))
             except OSError:
                 pass
+    # Include stored SSH passwords so output sanitization and memory writes redact them.
+    try:
+        ssh_secrets = cfg.load_ssh_secrets()  # type: ignore[attr-defined]
+    except Exception:
+        ssh_secrets = None
+    for pw in _iter_password_values(ssh_secrets):
+        if len(pw) >= 6:
+            secrets_list.append(("ssh-secrets.json", pw))
     return secrets_list
+
+
+def _iter_password_values(obj: Any, *, _depth: int = 0) -> list[str]:
+    """Collect non-empty string password values from loaded SSH secrets structures."""
+    if _depth > 8:
+        return []
+    found: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            key = str(k).strip().lower()
+            if isinstance(v, str):
+                # Top-level dicts map server names to password strings; nested dicts only
+                # contribute values stored under a password-like key.
+                if _depth == 0 or key in ("password", "clear_password"):
+                    val = v.strip()
+                    if val:
+                        found.append(val)
+                continue
+            if key in ("password", "clear_password"):
+                continue
+            found.extend(_iter_password_values(v, _depth=_depth + 1))
+    elif isinstance(obj, list):
+        for item in obj:
+            found.extend(_iter_password_values(item, _depth=_depth + 1))
+    return found
 
 
 def detect_secret_reason(text: str) -> str | None:

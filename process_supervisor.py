@@ -24,6 +24,7 @@ import secrets
 import threading
 import time
 from collections import deque
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -274,6 +275,8 @@ class _ManagedJob:
         hard_timeout: int,
         log_path: Path,
         temp_script_path: Path | None = None,
+        stdin_data: bytes | None = None,
+        cleanup_files: list[Path] | None = None,
     ) -> None:
         self.job_id = job_id
         self.label = label
@@ -285,6 +288,10 @@ class _ManagedJob:
         self.hard_timeout = int(hard_timeout)
         self.log_path = log_path
         self.temp_script_path = temp_script_path
+        # Kept in memory only; never persisted to job metadata or logs.
+        self.stdin_data = stdin_data
+        # Kept in memory only; never persisted to job metadata or logs.
+        self.cleanup_files: list[Path] = list(cleanup_files) if cleanup_files else []
 
         self.lock = threading.RLock()
         self.io_lock = threading.Lock()
@@ -503,6 +510,9 @@ class ProcessSupervisor:
         hard_timeout: int = 300,
         check_security: bool = True,
         env: dict[str, str] | None = None,
+        argv: list[str] | None = None,
+        stdin_data: bytes | None = None,
+        cleanup_files: list[Path] | None = None,
     ) -> dict[str, Any]:
         """Queue and start a managed async command."""
         if check_security:
@@ -514,23 +524,34 @@ class ProcessSupervisor:
         if not Path(workdir).is_dir():
             raise ValueError(f"Working directory does not exist: {workdir}")
 
-        argv, norm_sh = pos.build_shell_argv(command, shell or None)
-        if check_security and norm_sh == "powershell":
-            ps_risk, ps_reason = pos.detect_powershell_backtick_risk(command)
-            if ps_risk:
-                security.audit_log("powershell_backtick_blocked", f"cmd={command[:140]!r}")
-                raise ValueError(ps_reason)
+        if argv is not None:
+            if isinstance(argv, (str, bytes)) or not isinstance(argv, Sequence):
+                raise ValueError("argv must be a non-empty sequence of non-empty strings")
+            if not argv or any(not isinstance(arg, str) or not arg for arg in argv):
+                raise ValueError("argv must be a non-empty sequence of non-empty strings")
+            resolved_argv = list(argv)
+            norm_sh = ""
+        else:
+            resolved_argv, norm_sh = pos.build_shell_argv(command, shell or None)
+            if check_security and norm_sh == "powershell":
+                ps_risk, ps_reason = pos.detect_powershell_backtick_risk(command)
+                if ps_risk:
+                    security.audit_log("powershell_backtick_blocked", f"cmd={command[:140]!r}")
+                    raise ValueError(ps_reason)
+
+        if stdin_data is not None and not isinstance(stdin_data, (bytes, bytearray)):
+            raise ValueError("stdin_data must be bytes")
 
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         job_id = f"job_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}"
         log_path = self.logs_dir / f"{job_id}.log"
 
         temp_script_path: Path | None = None
-        if pos.IS_WINDOWS and norm_sh == "powershell":
+        if argv is None and pos.IS_WINDOWS and norm_sh == "powershell":
             if pos.needs_powershell_script_file(command):
-                argv, temp_script_path = pos.prepare_windows_powershell_script(command, self.logs_dir, job_id)
+                resolved_argv, temp_script_path = pos.prepare_windows_powershell_script(command, self.logs_dir, job_id)
             else:
-                argv[-1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + argv[-1]
+                resolved_argv[-1] = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + resolved_argv[-1]
 
         proc_env = dict(env) if env is not None else pos.filter_subprocess_env()
         proc_env.setdefault("PYTHONIOENCODING", "utf-8")
@@ -540,11 +561,13 @@ class ProcessSupervisor:
             command=command,
             shell=norm_sh,
             cwd=workdir,
-            argv=argv,
+            argv=resolved_argv,
             env=proc_env,
             hard_timeout=max(1, int(hard_timeout)),
             log_path=log_path,
             temp_script_path=temp_script_path,
+            stdin_data=bytes(stdin_data) if stdin_data is not None else None,
+            cleanup_files=cleanup_files,
         )
 
         with self._lock:
@@ -564,9 +587,16 @@ class ProcessSupervisor:
         with job.lock:
             script_path = job.temp_script_path
             job.temp_script_path = None
+            cleanup_files = job.cleanup_files
+            job.cleanup_files = []
         if script_path is not None:
             try:
                 Path(script_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+        for cleanup_path in cleanup_files:
+            try:
+                Path(cleanup_path).unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -578,6 +608,7 @@ class ProcessSupervisor:
             with job.lock:
                 if job.cancel_requested:
                     job.status = "cancelled"
+                    job.stdin_data = None
                     job.finished_at = datetime.now().isoformat(timespec="seconds")
                     cancelled_meta = job._meta_dict_unlocked()
             if cancelled_meta is not None:
@@ -592,11 +623,12 @@ class ProcessSupervisor:
                 log_fh = None
 
             win_job: _WinJobObject | None = _WinJobObject() if pos.IS_WINDOWS else None
+            has_stdin = job.stdin_data is not None
             try:
                 proc = await asyncio.create_subprocess_exec(
                     *job.argv,
                     cwd=job.cwd,
-                    stdin=asyncio.subprocess.DEVNULL,
+                    stdin=asyncio.subprocess.PIPE if has_stdin else asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     env=job.env,
@@ -609,6 +641,7 @@ class ProcessSupervisor:
                     _append_tail(job.combined_buf, job.combined_len, msg)
                     job.status = "failed"
                     job.exit_code = -1
+                    job.stdin_data = None
                     job.finished_at = datetime.now().isoformat(timespec="seconds")
                 if log_fh is not None:
                     try:
@@ -652,6 +685,40 @@ class ProcessSupervisor:
 
             drain_out = asyncio.create_task(_drain(proc.stdout, False))
             drain_err = asyncio.create_task(_drain(proc.stderr, True))
+
+            async def _write_stdin() -> None:
+                with job.lock:
+                    data = job.stdin_data
+                    job.stdin_data = None
+                stdin = proc.stdin
+                if data is None or stdin is None:
+                    return
+                try:
+                    try:
+                        stdin.write(data)
+                        await stdin.drain()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                    finally:
+                        try:
+                            stdin.close()
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            pass
+                        wait_closed = getattr(stdin, "wait_closed", None)
+                        if wait_closed is not None:
+                            try:
+                                await wait_closed()
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception:
+                                pass
+                finally:
+                    with job.lock:
+                        job.stdin_data = None
+
+            stdin_task: asyncio.Task[Any] | None = None
+            if has_stdin:
+                stdin_task = asyncio.create_task(_write_stdin())
 
             terminal_status = "failed"
             rc: int | None = None
@@ -698,6 +765,11 @@ class ProcessSupervisor:
                     drain_err.cancel()
                     await asyncio.gather(drain_out, drain_err, return_exceptions=True)
 
+                if stdin_task is not None:
+                    if not stdin_task.done():
+                        stdin_task.cancel()
+                    await asyncio.gather(stdin_task, return_exceptions=True)
+
                 if proc.returncode is None:
                     try:
                         await asyncio.wait_for(proc.wait(), timeout=1.0)
@@ -722,6 +794,7 @@ class ProcessSupervisor:
                 with job.lock:
                     job.task = None
                     job.job_obj = None
+                    job.stdin_data = None
                     job.status = "cancelled" if job.cancel_requested else terminal_status
                     job.exit_code = rc
                     job.finished_at = datetime.now().isoformat(timespec="seconds")
