@@ -53,7 +53,8 @@
       ".ssh",
       "secret-token.txt",
       "admin-token.txt",
-      "admin-totp.txt"
+      "admin-totp.txt",
+      "ssh-secrets.json"
     ],
     "command_denylist_regex": [
       "(?i)\\bdiskpart\\b",
@@ -75,6 +76,7 @@
       "mode": "project",
       "allowed_projects": [],
       "allowed_apps": [],
+      "allowed_ssh_servers": [],
       "restrict_global_gui": true
     }
   },
@@ -100,5 +102,19 @@
     "record_tool_args": true,
     "record_tool_results": false,
     "record_duration": true
+  },
+  "dev_tools": {
+    "codebuddy": {
+      "executable": "",
+      "default_model": "deepseek-v4.1-flash",
+      "default_cwd": "",
+      "default_wait_seconds": 50,
+      "default_timeout": 300,
+      "bypass_proxy": false
+    },
+    "dev_servers": {
+      "default_server": "",
+      "servers": {}
+    }
   }
 }

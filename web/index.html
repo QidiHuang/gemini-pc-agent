@@ -651,6 +651,14 @@
                 </div>
                 <div id="openAppsChips" class="chips-wrap"></div>
               </fieldset>
+              <fieldset style="grid-column:1/-1">
+                <legend>Allowed SSH Servers <code>allowed_ssh_servers</code></legend>
+                <div class="row-between" style="gap:8px; margin-bottom:8px; flex-wrap:wrap">
+                  <span class="lbl-inline">Authorize remote dev servers for <code>remote_*</code> tools (first server is default; leave Password blank to use SSH keys; passwords are stored in protected <code>ssh-secrets.json</code>, never in <code>config.json</code>).</span>
+                  <button type="button" id="addSshServerBtn" class="btn-mini">+ Add SSH Server</button>
+                </div>
+                <div id="scopeSshServersList" class="ssh-servers-list"></div>
+              </fieldset>
             </div>
           </form>
         </div>

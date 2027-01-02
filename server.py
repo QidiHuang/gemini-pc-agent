@@ -66,7 +66,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from tools import browser as _tools_browser
+from tools import codebuddy_tools as codebuddy_tools_mod
 from tools import context_tools as _tools_context
+from tools import dev_server as dev_server_mod
 from tools import files_ext as _tools_files_ext
 from tools import git_tools as _tools_git
 from tools import jobs as _tools_jobs
@@ -236,9 +238,19 @@ class PolicyFastMCP(FastMCP):
             ok_p, reason_p = security.check_path_access(str(args.get("repo_path", ".")), tool_name=name, config_data=_cfg)
             if not ok_p:
                 raise ToolError(reason_p)
+        elif name == "remote_transfer":
+            ok_p, reason_p = security.check_path_access(str(args.get("local_path", "")), tool_name=name, config_data=_cfg)
+            if not ok_p:
+                raise ToolError(reason_p)
+        elif name == "codebuddy_run":
+            cwd_val = str(args.get("cwd", "")).strip()
+            if cwd_val:
+                ok_p, reason_p = security.check_path_access(cwd_val, tool_name=name, config_data=_cfg)
+                if not ok_p:
+                    raise ToolError(reason_p)
 
         # 4. Command regex denylist (F-203)
-        if name in ("run_command", "start_job"):
+        if name in ("run_command", "start_job", "remote_exec"):
             ok_cmd, reason_cmd = security.check_command(str(args.get("command", "")))
             if not ok_cmd:
                 raise ToolError(reason_cmd)
@@ -1470,6 +1482,8 @@ _tools_browser.register(mcp)
 _tools_git.register(mcp)
 _tools_obsidian.register(mcp)
 _tools_context.register(mcp)
+codebuddy_tools_mod.register(mcp)
+dev_server_mod.register(mcp)
 
 
 # --------------------------------------------------------------------------

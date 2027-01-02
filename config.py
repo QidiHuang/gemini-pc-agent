@@ -29,6 +29,7 @@ import platform_os as pos
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "config.json"
+SSH_SECRETS_PATH = BASE_DIR / "ssh-secrets.json"
 
 # Schema version - increment when breaking changes require migration
 SCHEMA_VERSION = 2
@@ -94,7 +95,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "default_policy": "deny",           # deny-by-default for unknown tools
         "tool_policy": {},                  # empty = use registry defaults
         "path_allowlist": [],               # empty = not enforced unless configured
-        "path_denylist": pos.default_path_denylist(),
+        "path_denylist": [*pos.default_path_denylist(), "ssh-secrets.json"],
         "command_denylist_regex": pos.default_command_denylist_regex(),
         "rate_limit": {
             "per_minute": 60,
@@ -110,6 +111,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "mode": "project",              # Phase 0: project-scoped (fail-closed)
             "allowed_projects": [],         # empty = blocks file/shell until configured
             "allowed_apps": [],             # empty = blocks app/GUI until configured
+            "allowed_ssh_servers": [],      # authoritative SSH server allowlist
             "restrict_global_gui": True,
         },
     },
@@ -128,6 +130,21 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "notifications": {
             "provider": "windows",  # none | ntfy | windows | telegram
             "topic": "",
+        },
+    },
+    # Dev tools: CodeBuddy CLI and remote SSH development servers.
+    "dev_tools": {
+        "codebuddy": {
+            "executable": "",
+            "default_model": "deepseek-v4.1-flash",
+            "default_cwd": "",
+            "default_wait_seconds": 50,
+            "default_timeout": 300,
+            "bypass_proxy": False,
+        },
+        "dev_servers": {
+            "default_server": "",
+            "servers": {},
         },
     },
     "logging": {
@@ -152,6 +169,300 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
         else:
             merged[key] = copy.deepcopy(val)
     return merged
+
+
+_SSH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _parse_ssh_port(raw: str) -> int:
+    """Parse and range-check an SSH port string."""
+    if not raw.isdigit():
+        raise ValueError(f"Invalid SSH port: {raw!r}")
+    port = int(raw)
+    if port < 1 or port > 65535:
+        raise ValueError(f"SSH port must be between 1 and 65535 (got {port})")
+    return port
+
+
+def _parse_host_port_cwd(parts: list[str]) -> tuple[int, str]:
+    """Resolve optional port and default working directory from tail parts."""
+    if not parts:
+        return 22, "~"
+    if len(parts) == 1:
+        p2 = parts[0]
+        if p2.isdigit():
+            return _parse_ssh_port(p2), "~"
+        return 22, p2
+    p2 = parts[0]
+    rest_parts = parts[1:]
+    if p2.isdigit():
+        return _parse_ssh_port(p2), ":".join(rest_parts)
+    return 22, ":".join([p2] + rest_parts)
+
+
+def parse_ssh_server_spec(raw: str) -> dict[str, Any] | None:
+    """Parse one SSH server allowlist line; return None for blank/comment lines."""
+    line = (raw or "").strip()
+    if not line or line.startswith("#"):
+        return None
+
+    markers = [line.index(ch) for ch in ("@", "/", ":") if ch in line]
+    first_marker = min(markers) if markers else len(line)
+    name = ""
+    rest = line
+    if "=" in line and line.index("=") < first_marker:
+        name, rest = line.split("=", 1)
+        name = name.strip()
+        if not _SSH_NAME_RE.match(name):
+            raise ValueError(f"Invalid SSH server name: {name!r}")
+    rest = rest.strip()
+    if not rest:
+        raise ValueError(f"Missing SSH server spec: {line!r}")
+
+    user = ""
+    slash_idx = rest.find("/")
+    at_idx = rest.find("@")
+    if at_idx != -1 and (slash_idx == -1 or at_idx < slash_idx):
+        user, host_part = rest.split("@", 1)
+        if ":" in user:
+            raise ValueError("Plaintext passwords in SSH server spec are not allowed; use SSH keys.")
+        if not user or any(ch.isspace() for ch in user) or user.startswith("-"):
+            raise ValueError(f"Invalid SSH user: {user!r}")
+    else:
+        host_part = rest
+
+    host_part = host_part.strip()
+    if not host_part:
+        raise ValueError(f"Missing SSH host in spec: {line!r}")
+
+    if host_part.startswith("["):
+        close_idx = host_part.find("]")
+        if close_idx == -1:
+            raise ValueError(f"Unterminated bracketed IPv6 host in spec: {line!r}")
+        host = host_part[1:close_idx]
+        remainder = host_part[close_idx + 1:]
+        if remainder:
+            if not remainder.startswith(":"):
+                raise ValueError(f"Invalid text after bracketed host in spec: {line!r}")
+            tail = remainder[1:]
+            parts = tail.split(":") if tail else []
+        else:
+            parts = []
+        port, default_cwd = _parse_host_port_cwd(parts)
+    else:
+        bits = host_part.split(":")
+        host = bits[0]
+        port, default_cwd = _parse_host_port_cwd(bits[1:])
+
+    if not host or any(ch.isspace() for ch in host) or host.startswith("-"):
+        raise ValueError(f"Invalid SSH host: {host!r}")
+
+    return {
+        "name": name or host,
+        "host": host,
+        "user": user,
+        "port": port,
+        "default_cwd": default_cwd.strip() or "~",
+        "connect_timeout": 10,
+        "identity_file": "",
+        "extra_ssh_options": [],
+    }
+
+
+def load_ssh_secrets() -> dict[str, str]:
+    """Safely read the protected local SSH secret store; return empty dict on any error."""
+    try:
+        if not SSH_SECRETS_PATH.exists():
+            return {}
+        loaded = json.loads(SSH_SECRETS_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    secrets: dict[str, str] = {}
+    for key, val in loaded.items():
+        if isinstance(key, str) and key and isinstance(val, str) and val:
+            secrets[key] = val
+    return secrets
+
+
+def save_ssh_secrets(secrets_map: dict[str, str]) -> None:
+    """Write non-empty SSH secrets atomically with restrictive permissions; remove store when empty."""
+    clean: dict[str, str] = {}
+    if isinstance(secrets_map, dict):
+        for key, val in secrets_map.items():
+            if isinstance(key, str) and key and isinstance(val, str) and val:
+                clean[key] = val
+    if not clean:
+        try:
+            SSH_SECRETS_PATH.unlink()
+        except OSError:
+            pass
+        return
+    tmp = SSH_SECRETS_PATH.with_name(SSH_SECRETS_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(clean, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+    os.replace(tmp, SSH_SECRETS_PATH)
+    if os.name != "nt":
+        try:
+            os.chmod(SSH_SECRETS_PATH, 0o600)
+        except OSError:
+            pass
+
+
+def get_ssh_password(server_name: str) -> str:
+    """Return the saved SSH password for a server name, or an empty string."""
+    name = str(server_name or "").strip()
+    if not name:
+        return ""
+    return load_ssh_secrets().get(name, "")
+
+
+def update_ssh_secrets_from_entries(
+    raw_entries: list[Any], final_names: set[str]
+) -> None:
+    """Apply password updates from dashboard entries, prune stale names, and persist."""
+    current = load_ssh_secrets()
+    for entry in raw_entries or []:
+        if not isinstance(entry, dict):
+            continue
+        entry_name = str(entry.get("name") or entry.get("host") or "").strip()
+        if not entry_name:
+            continue
+        if entry.get("clear_password"):
+            current.pop(entry_name, None)
+            continue
+        password = entry.get("password")
+        if isinstance(password, str) and password:
+            current[entry_name] = password
+    allowed = {
+        str(name).strip() for name in (final_names or set()) if isinstance(name, str)
+    }
+    current = {key: val for key, val in current.items() if key in allowed}
+    save_ssh_secrets(current)
+
+
+def normalize_ssh_server_entry(raw: Any) -> dict[str, Any] | None:
+    """Normalize a raw SSH server entry into canonical config form without secrets."""
+    if isinstance(raw, str):
+        parsed = parse_ssh_server_spec(raw)
+        if parsed is None:
+            return None
+        return {
+            "name": parsed["name"],
+            "host": parsed["host"],
+            "port": parsed["port"],
+            "user": parsed["user"],
+            "default_cwd": parsed["default_cwd"],
+        }
+
+    if isinstance(raw, dict):
+        raw_host = raw.get("host")
+        if not isinstance(raw_host, str):
+            raise ValueError(f"Invalid SSH host: {raw_host!r}")
+        host = raw_host.strip()
+        if not host or any(ch.isspace() for ch in host) or host.startswith("-"):
+            raise ValueError(f"Invalid SSH host: {raw_host!r}")
+
+        raw_name = raw.get("name")
+        name = str(raw_name).strip() if raw_name is not None else ""
+        if not name:
+            name = host
+        if not _SSH_NAME_RE.match(name):
+            raise ValueError(f"Invalid SSH server name: {name!r}")
+
+        raw_port = raw.get("port", 22)
+        if raw_port is None or raw_port == "":
+            port = 22
+        elif isinstance(raw_port, bool):
+            raise ValueError(f"Invalid SSH port: {raw_port!r}")
+        elif isinstance(raw_port, int):
+            port = raw_port
+        elif isinstance(raw_port, str) and raw_port.strip().isdigit():
+            port = int(raw_port.strip())
+        else:
+            raise ValueError(f"Invalid SSH port: {raw_port!r}")
+        if port < 1 or port > 65535:
+            raise ValueError(f"SSH port must be between 1 and 65535 (got {port})")
+
+        raw_user = raw.get("user", "")
+        user = str(raw_user).strip() if raw_user is not None else ""
+        if user and (
+            any(ch.isspace() for ch in user) or ":" in user or user.startswith("-")
+        ):
+            raise ValueError(f"Invalid SSH user: {raw_user!r}")
+
+        raw_cwd = raw.get("default_cwd", "~")
+        default_cwd = str(raw_cwd).strip() if raw_cwd is not None else ""
+
+        return {
+            "name": name,
+            "host": host,
+            "port": port,
+            "user": user,
+            "default_cwd": default_cwd or "~",
+        }
+
+    raise ValueError(f"Invalid SSH server entry: {raw!r}")
+
+
+def get_allowed_ssh_servers(
+    config_data: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, dict[str, Any]]]:
+    """Resolve allowed SSH servers strictly from security.access_scope.allowed_ssh_servers."""
+    c = config_data if config_data is not None else load()
+    raw_list = (
+        ((c.get("security") or {}).get("access_scope") or {}).get("allowed_ssh_servers")
+    )
+    if not isinstance(raw_list, list) or len(raw_list) == 0:
+        return "", {}
+
+    dev_servers_cfg = (c.get("dev_tools") or {}).get("dev_servers") or {}
+    adv_servers = dev_servers_cfg.get("servers") or {}
+    if not isinstance(adv_servers, dict):
+        adv_servers = {}
+    adv_default = str(dev_servers_cfg.get("default_server", "") or "").strip()
+
+    servers: dict[str, dict[str, Any]] = {}
+    for item in raw_list:
+        try:
+            parsed = normalize_ssh_server_entry(item)
+        except ValueError:
+            continue
+        if parsed is None:
+            continue
+        parsed.setdefault("connect_timeout", 10)
+        parsed.setdefault("identity_file", "")
+        parsed.setdefault("extra_ssh_options", [])
+        name = parsed["name"]
+        adv_entry = adv_servers.get(name)
+        if isinstance(adv_entry, dict):
+            if "connect_timeout" in adv_entry:
+                try:
+                    ct = int(adv_entry.get("connect_timeout"))
+                except (TypeError, ValueError):
+                    ct = 10
+                parsed["connect_timeout"] = max(3, min(ct, 60))
+            if "identity_file" in adv_entry:
+                parsed["identity_file"] = str(adv_entry.get("identity_file") or "").strip()
+            if "extra_ssh_options" in adv_entry:
+                raw_opts = adv_entry.get("extra_ssh_options")
+                if isinstance(raw_opts, list):
+                    parsed["extra_ssh_options"] = [
+                        str(opt).strip() for opt in raw_opts if str(opt).strip()
+                    ]
+                else:
+                    parsed["extra_ssh_options"] = []
+        servers[name] = parsed
+
+    if not servers:
+        return "", {}
+    default_name = adv_default if adv_default in servers else next(iter(servers))
+    return default_name, servers
 
 
 def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -299,6 +610,21 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
             # Log warning for invalid mode (in production this would go to audit log)
             pass
 
+    raw_allowed_ssh = scope.get("allowed_ssh_servers")
+    clean_allowed_ssh: list[dict[str, Any]] = []
+    seen_ssh_names: set[str] = set()
+    if isinstance(raw_allowed_ssh, list):
+        for item in raw_allowed_ssh:
+            entry = normalize_ssh_server_entry(item)
+            if entry is None:
+                continue
+            ssh_name = entry["name"]
+            if ssh_name in seen_ssh_names:
+                raise ValueError(f"Duplicate SSH server name: {ssh_name!r}")
+            seen_ssh_names.add(ssh_name)
+            clean_allowed_ssh.append(entry)
+    scope["allowed_ssh_servers"] = clean_allowed_ssh
+
     features = cfg.setdefault("features", {})
     raw_tp = features.get("template_placeholders")
     if isinstance(raw_tp, dict):
@@ -309,6 +635,69 @@ def _validate(cfg: dict[str, Any]) -> dict[str, Any]:
         }
     else:
         features["template_placeholders"] = {}
+
+    dev_tools = cfg.get("dev_tools")
+    if not isinstance(dev_tools, dict):
+        dev_tools = {}
+    cfg["dev_tools"] = dev_tools
+
+    def _clamp_int(raw_val: Any, fallback: int, min_val: int, max_val: int) -> int:
+        if isinstance(raw_val, bool):
+            return fallback
+        try:
+            parsed = int(raw_val)
+        except (TypeError, ValueError):
+            parsed = fallback
+        return max(min_val, min(parsed, max_val))
+
+    codebuddy = dev_tools.get("codebuddy")
+    if not isinstance(codebuddy, dict):
+        codebuddy = {}
+    dev_tools["codebuddy"] = codebuddy
+    codebuddy["executable"] = str(codebuddy.get("executable", "") or "").strip()
+    cb_model = str(codebuddy.get("default_model", "") or "").strip()
+    codebuddy["default_model"] = cb_model or "deepseek-v4.1-flash"
+    codebuddy["default_cwd"] = str(codebuddy.get("default_cwd", "") or "").strip()
+    codebuddy["default_wait_seconds"] = _clamp_int(
+        codebuddy.get("default_wait_seconds", 50), 50, 5, 110
+    )
+    codebuddy["default_timeout"] = _clamp_int(
+        codebuddy.get("default_timeout", 300), 300, 15, 900
+    )
+    codebuddy["bypass_proxy"] = bool(codebuddy.get("bypass_proxy", False))
+
+    dev_servers = dev_tools.get("dev_servers")
+    if not isinstance(dev_servers, dict):
+        dev_servers = {}
+    dev_tools["dev_servers"] = dev_servers
+    dev_servers["default_server"] = str(dev_servers.get("default_server", "") or "").strip()
+
+    raw_servers = dev_servers.get("servers")
+    clean_servers: dict[str, Any] = {}
+    if isinstance(raw_servers, dict):
+        for raw_name, raw_entry in raw_servers.items():
+            server_name = str(raw_name or "").strip()
+            if not server_name or not isinstance(raw_entry, dict):
+                continue
+            entry = copy.deepcopy(raw_entry)
+            # Plaintext passwords must never be persisted in config; use identity_file or SSH agent instead.
+            for key in list(entry.keys()):
+                if str(key).strip().lower() == "password":
+                    entry.pop(key, None)
+            entry["host"] = str(entry.get("host", "") or "").strip()
+            entry["user"] = str(entry.get("user", "") or "").strip()
+            entry["port"] = _clamp_int(entry.get("port", 22), 22, 1, 65535)
+            entry_cwd = str(entry.get("default_cwd", "") or "").strip()
+            entry["default_cwd"] = entry_cwd or "~"
+            entry["connect_timeout"] = _clamp_int(entry.get("connect_timeout", 10), 10, 3, 60)
+            entry["identity_file"] = str(entry.get("identity_file", "") or "").strip()
+            raw_opts = entry.get("extra_ssh_options")
+            if isinstance(raw_opts, list):
+                entry["extra_ssh_options"] = [str(opt).strip() for opt in raw_opts if str(opt).strip()]
+            else:
+                entry["extra_ssh_options"] = []
+            clean_servers[server_name] = entry
+    dev_servers["servers"] = clean_servers
 
     return cfg
 
@@ -366,6 +755,7 @@ def _migrate_v1_to_v2(
             "mode": "project",
             "allowed_projects": [],
             "allowed_apps": [],
+            "allowed_ssh_servers": [],
             "restrict_global_gui": True,
         },
     }
@@ -589,6 +979,13 @@ def save(cfg: dict[str, Any], path: Path = CONFIG_FILE) -> dict[str, Any]:
         for section in ("auth", "admin"):
             if section in clean_cfg and isinstance(clean_cfg[section], dict):
                 clean_cfg[section].pop("token_present", None)
+        ssh_scope = (clean_cfg.get("security") or {}).get("access_scope")
+        if isinstance(ssh_scope, dict) and isinstance(ssh_scope.get("allowed_ssh_servers"), list):
+            for entry in ssh_scope["allowed_ssh_servers"]:
+                if isinstance(entry, dict):
+                    for key in list(entry.keys()):
+                        if str(key).strip().lower() in ("has_password", "password", "clear_password"):
+                            entry.pop(key, None)
 
         # Preserve user's list values for known sections during merge
         # This prevents losing user-configured lists like allowed_projects during migration
@@ -680,9 +1077,9 @@ def resolve_safe_token_path(base_dir: Path, raw_name: Any, *, default: str) -> P
     return resolved
 
 
-def get_redacted(path: Path = CONFIG_FILE) -> dict[str, Any]:
+def get_redacted(config_data: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return config safe for API responses (no raw token values). Does not mutate stored config."""
-    cfg = copy.deepcopy(load(path))
+    cfg = copy.deepcopy(config_data if config_data is not None else load())
     # Token files only hold filenames, never raw secrets, but mark status explicitly.
     auth_file = resolve_safe_token_path(BASE_DIR, cfg.get("auth", {}).get("token_file"), default="secret-token.txt")
     admin_file = resolve_safe_token_path(BASE_DIR, cfg.get("admin", {}).get("token_file"), default="admin-token.txt")
@@ -692,6 +1089,13 @@ def get_redacted(path: Path = CONFIG_FILE) -> dict[str, Any]:
     cfg.setdefault("admin", {})["token_present"] = bool(
         admin_file and admin_file.is_file() and admin_file.read_text(encoding="utf-8-sig").strip()
     )
+    ssh_secrets = load_ssh_secrets()
+    ssh_scope = (cfg.get("security") or {}).get("access_scope")
+    if isinstance(ssh_scope, dict) and isinstance(ssh_scope.get("allowed_ssh_servers"), list):
+        for entry in ssh_scope["allowed_ssh_servers"]:
+            if isinstance(entry, dict):
+                entry_name = str(entry.get("name") or "").strip()
+                entry["has_password"] = bool(ssh_secrets.get(entry_name))
     return cfg
 
 

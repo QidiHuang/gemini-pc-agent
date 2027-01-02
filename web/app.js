@@ -827,6 +827,269 @@
     }
   }
 
+  // --- SSH server structured editor ---
+  function parseSshLegacyEntry(raw) {
+    let s = String(raw || "").trim();
+    if (!s) return null;
+    let name = "";
+    const eq = s.indexOf("=");
+    if (eq > 0) {
+      const left = s.slice(0, eq);
+      if (!left.includes("@") && !left.includes(":")) {
+        name = left.trim();
+        s = s.slice(eq + 1).trim();
+      }
+    }
+    let user = "";
+    const at = s.indexOf("@");
+    if (at >= 0) {
+      user = s.slice(0, at).trim();
+      s = s.slice(at + 1).trim();
+    }
+    let host = s;
+    let port = 22;
+    let default_cwd = "";
+    const c1 = s.indexOf(":");
+    if (c1 >= 0) {
+      host = s.slice(0, c1).trim();
+      const rest = s.slice(c1 + 1);
+      const c2 = rest.indexOf(":");
+      const maybePort = c2 >= 0 ? rest.slice(0, c2) : rest;
+      if (/^\d+$/.test(maybePort.trim())) {
+        const parsedPort = Number(maybePort.trim());
+        port = parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 22;
+        default_cwd = c2 >= 0 ? rest.slice(c2 + 1).trim() : "";
+      } else {
+        default_cwd = rest.trim();
+      }
+    }
+    return {
+      name,
+      user,
+      host,
+      port,
+      default_cwd,
+      has_password: false,
+    };
+  }
+
+  function normalizeSshEntryForUi(item) {
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      const p = Number(item.port);
+      return {
+        name: item.name == null ? "" : String(item.name),
+        user: item.user == null ? "" : String(item.user),
+        host: item.host == null ? "" : String(item.host),
+        port: Number.isFinite(p) && p >= 1 && p <= 65535 ? p : 22,
+        default_cwd: item.default_cwd == null ? "" : String(item.default_cwd),
+        has_password: Boolean(item.has_password),
+      };
+    }
+    if (typeof item === "string") {
+      const parsed = parseSshLegacyEntry(item);
+      if (parsed) return parsed;
+    }
+    return { name: "", user: "", host: "", port: 22, default_cwd: "", has_password: false };
+  }
+
+  function makeSshField(labelText, inputEl, className) {
+    const label = document.createElement("label");
+    label.className = "ssh-field" + (className ? " " + className : "");
+    const cap = document.createElement("span");
+    cap.textContent = labelText;
+    label.append(cap, inputEl);
+    return label;
+  }
+
+  function refreshSshServingDecorations() {
+    const list = $("scopeSshServersList");
+    if (!list) return;
+    const rows = Array.from(list.querySelectorAll(".ssh-server-row"));
+    rows.forEach((row, idx) => {
+      const badgeSlot = row.querySelector(".ssh-badge-slot");
+      if (badgeSlot) {
+        badgeSlot.textContent = "";
+        if (idx === 0) {
+          const badge = document.createElement("span");
+          badge.className = "ssh-default-badge";
+          badge.textContent = "Default";
+          badgeSlot.appendChild(badge);
+        }
+      }
+    });
+    const empty = list.querySelector(".ssh-server-empty");
+    if (!rows.length) {
+      if (!empty) {
+        const hint = document.createElement("div");
+        hint.className = "ssh-server-empty";
+        hint.textContent = "No SSH servers configured (`remote_*` tools disabled). Click '+ Add SSH Server' to add one.";
+        list.appendChild(hint);
+      }
+    } else if (empty) {
+      empty.remove();
+    }
+  }
+
+  function appendSshServerRow(entry) {
+    const list = $("scopeSshServersList");
+    if (!list) return null;
+    const existingEmpty = list.querySelector(".ssh-server-empty");
+    if (existingEmpty) existingEmpty.remove();
+
+    const e = normalizeSshEntryForUi(entry || {});
+    const row = document.createElement("div");
+    row.className = "ssh-server-row";
+    row.dataset.hasPassword = e.has_password ? "1" : "0";
+    row.dataset.clearPassword = "0";
+
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "ssh-name";
+    nameInput.placeholder = "dev-server";
+    nameInput.value = e.name;
+
+    const userInput = document.createElement("input");
+    userInput.type = "text";
+    userInput.className = "ssh-user";
+    userInput.placeholder = "ubuntu";
+    userInput.value = e.user;
+
+    const hostInput = document.createElement("input");
+    hostInput.type = "text";
+    hostInput.className = "ssh-host";
+    hostInput.placeholder = "10.0.0.10";
+    hostInput.value = e.host;
+
+    const portInput = document.createElement("input");
+    portInput.type = "number";
+    portInput.className = "ssh-port";
+    portInput.min = "1";
+    portInput.max = "65535";
+    portInput.value = String(e.port || 22);
+
+    const pwInput = document.createElement("input");
+    pwInput.type = "password";
+    pwInput.className = "ssh-password";
+    pwInput.autocomplete = "new-password";
+    pwInput.placeholder = e.has_password ? "•••••••• (saved)" : "SSH key (blank)";
+
+    const pwWrap = document.createElement("div");
+    pwWrap.className = "ssh-pw-wrap";
+    pwWrap.appendChild(pwInput);
+
+    let clearBtn = null;
+    if (e.has_password) {
+      clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "ssh-clear-pw btn-mini";
+      clearBtn.textContent = "Clear";
+      clearBtn.addEventListener("click", () => {
+        row.dataset.clearPassword = "1";
+        pwInput.value = "";
+        pwInput.placeholder = "Password will be cleared on Save";
+        clearBtn.disabled = true;
+        clearBtn.style.display = "none";
+      });
+      pwWrap.appendChild(clearBtn);
+    }
+
+    pwInput.addEventListener("input", () => {
+      if (pwInput.value && row.dataset.clearPassword === "1") {
+        row.dataset.clearPassword = "0";
+        pwInput.placeholder = "•••••••• (saved)";
+        if (clearBtn) {
+          clearBtn.disabled = false;
+          clearBtn.style.display = "";
+        }
+      }
+    });
+
+    const cwdInput = document.createElement("input");
+    cwdInput.type = "text";
+    cwdInput.className = "ssh-cwd";
+    cwdInput.placeholder = "~/projects/app";
+    cwdInput.value = e.default_cwd;
+
+    const actions = document.createElement("div");
+    actions.className = "ssh-row-actions";
+    const badgeSlot = document.createElement("span");
+    badgeSlot.className = "ssh-badge-slot";
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "ssh-remove btn-mini";
+    removeBtn.textContent = "×";
+    removeBtn.addEventListener("click", () => {
+      row.remove();
+      refreshSshServingDecorations();
+    });
+    actions.append(badgeSlot, removeBtn);
+
+    row.append(
+      makeSshField("Name", nameInput),
+      makeSshField("Username", userInput),
+      makeSshField("Host / IP", hostInput),
+      makeSshField("Port", portInput),
+      makeSshField("Password", pwWrap),
+      makeSshField("Default Directory", cwdInput),
+      actions
+    );
+    list.appendChild(row);
+    refreshSshServingDecorations();
+    return row;
+  }
+
+  function renderSshServerRows(list) {
+    const wrap = $("scopeSshServersList");
+    if (!wrap) return;
+    wrap.textContent = "";
+    const items = Array.isArray(list) ? list : [];
+    if (!items.length) {
+      refreshSshServingDecorations();
+      return;
+    }
+    // Append all rows first, then refresh default badges once.
+    items.forEach((item) => {
+      appendSshServerRow(item);
+    });
+  }
+
+  function collectSshServerRows() {
+    const wrap = $("scopeSshServersList");
+    if (!wrap) return [];
+    const out = [];
+    const rows = Array.from(wrap.querySelectorAll(".ssh-server-row"));
+    for (const row of rows) {
+      const name = (row.querySelector(".ssh-name")?.value || "").trim();
+      const user = (row.querySelector(".ssh-user")?.value || "").trim();
+      const host = (row.querySelector(".ssh-host")?.value || "").trim();
+      const portRaw = (row.querySelector(".ssh-port")?.value || "").trim();
+      const password = row.querySelector(".ssh-password")?.value || "";
+      const default_cwd = (row.querySelector(".ssh-cwd")?.value || "").trim();
+      const isPortDefault = portRaw === "" || portRaw === "22";
+      if (!name && !user && !host && !password.trim() && !default_cwd && isPortDefault) {
+        continue;
+      }
+      if (!host) {
+        throw new Error("Host / IP is required for every SSH server row.");
+      }
+      if (portRaw !== "" && (!/^\d+$/.test(portRaw) || Number(portRaw) < 1 || Number(portRaw) > 65535)) {
+        throw new Error("SSH port must be between 1 and 65535.");
+      }
+      const port = portRaw === "" ? 22 : Number(portRaw);
+      const entry = {
+        name,
+        user,
+        host,
+        port,
+        default_cwd,
+      };
+      if (password) entry.password = password;
+      if (row.dataset.clearPassword === "1") entry.clear_password = true;
+      out.push(entry);
+    }
+    return out;
+  }
+
   // --- Security & Undo tab ---
   async function loadSecurityTab() {
     await loadProfiles();
@@ -837,6 +1100,7 @@
     if (radio) radio.checked = true;
     $("scopeProjects").value = (scope.allowed_projects || []).join("\n");
     $("scopeApps").value = (scope.allowed_apps || []).join("\n");
+    renderSshServerRows(scope.allowed_ssh_servers || []);
     $("scopeRestrictGui").checked = scope.restrict_global_gui !== false;
 
     $("secAllowlist").value = (sec.path_allowlist || []).join("\n");
@@ -1874,6 +2138,13 @@
     const mode = modeEl ? modeEl.value : "full";
     const allowed_projects = lines("scopeProjects");
     const allowed_apps = lines("scopeApps");
+    let allowed_ssh_servers;
+    try {
+      allowed_ssh_servers = collectSshServerRows();
+    } catch (err) {
+      showToast(err && err.message ? err.message : "Host / IP is required for every SSH server row.");
+      return;
+    }
     if ((mode === "project" || mode === "combined") && !allowed_projects.length) {
       showToast("Add at least 1 project folder first.");
       return;
@@ -1888,6 +2159,7 @@
         mode,
         allowed_projects,
         allowed_apps,
+        allowed_ssh_servers,
         restrict_global_gui: $("scopeRestrictGui").checked,
       },
     });
@@ -1900,10 +2172,22 @@
     if (!r.ok) showToast(`Failed to save scope: ${d.error || r.status}`);
     else {
       state.config = d.config;
+      renderSshServerRows(d.config?.security?.access_scope?.allowed_ssh_servers || []);
       updateWorkspaceOnboardingBanner(d.config);
+      if (typeof loadTools === "function") loadTools().catch(() => {});
       showToast(`Access scope '${mode.toUpperCase()}' active (hot-reload).`);
     }
   });
+
+  if ($("addSshServerBtn")) {
+    $("addSshServerBtn").addEventListener("click", () => {
+      const row = appendSshServerRow({ name: "", user: "", host: "", port: 22, default_cwd: "", has_password: false });
+      if (row) {
+        const nameInput = row.querySelector(".ssh-name");
+        if (nameInput) nameInput.focus();
+      }
+    });
+  }
 
   $("detectAppsBtn").addEventListener("click", async () => {
     const r = await api("/api/apps/open");

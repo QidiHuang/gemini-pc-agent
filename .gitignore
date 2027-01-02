@@ -33,6 +33,7 @@ admin-token.txt
 admin-totp.txt
 oauth_store.json
 oauth-password.txt
+ssh-secrets.json
 
 # Local design source files
 *.figcraft

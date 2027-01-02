@@ -258,6 +258,31 @@ def _detect_runtime_environment() -> dict[str, Any]:
 
     vault_raw = str(feat.get("obsidian_vault_dir", "") or "").strip()
     caps = capabilities.get_platform_capabilities()
+
+    dev_tools_cfg = c.get("dev_tools") if isinstance(c.get("dev_tools"), dict) else {}
+    cb_cfg = dev_tools_cfg.get("codebuddy") if isinstance(dev_tools_cfg.get("codebuddy"), dict) else {}
+    default_srv, servers = cfg.get_allowed_ssh_servers(c)
+    configured_servers: list[dict[str, Any]] = []
+    for srv_name, srv_entry in sorted(servers.items()):
+        if not isinstance(srv_entry, dict):
+            continue
+        host = str(srv_entry.get("host", "") or "").strip()
+        if not host:
+            continue
+        try:
+            port = int(srv_entry.get("port", 22) or 22)
+        except (TypeError, ValueError):
+            port = 22
+        configured_servers.append(
+            {
+                "name": str(srv_name),
+                "host": host,
+                "user": str(srv_entry.get("user", "") or "").strip(),
+                "port": port,
+                "default_cwd": str(srv_entry.get("default_cwd", "~") or "~").strip() or "~",
+            }
+        )
+
     return {
         "node_name": cfg.get_node_name(c),
         "os_family": os_family,
@@ -269,6 +294,25 @@ def _detect_runtime_environment() -> dict[str, Any]:
         "hostname": socket.gethostname(),
         "display_session": disp,
         "capabilities": caps,
+        "dev_tools": {
+            "codebuddy_available": bool(caps.get("codebuddy", False)),
+            "codebuddy_default_model": str(
+                cb_cfg.get("default_model", "deepseek-v4.1-flash") or "deepseek-v4.1-flash"
+            ).strip(),
+            "dev_server_available": bool(caps.get("dev_server", False)),
+            "execution_policy": (
+                "codebuddy_primary_orchestrator_auditor"
+                if bool(caps.get("codebuddy", False))
+                else "direct_tools_fallback"
+            ),
+            "remote_ssh_helper_cli": (
+                str(BASE_DIR / "dev_ssh_cli.py")
+                if bool(caps.get("dev_server", False))
+                else ""
+            ),
+            "default_dev_server": default_srv,
+            "configured_dev_servers": configured_servers,
+        },
         "default_shell": default_shell,
         "working_directory": str(BASE_DIR),
         "access_scope_mode": scope["mode"],
@@ -279,6 +323,7 @@ def _detect_runtime_environment() -> dict[str, Any]:
 
 
 def _build_capability_domains() -> dict[str, Any]:
+    c = cfg.load()
     caps = capabilities.get_platform_capabilities()
     by_category: dict[str, list[str]] = {}
     blocked: list[str] = []
@@ -304,6 +349,14 @@ def _build_capability_domains() -> dict[str, Any]:
         limitations.append("GUI / UIA tools (inspect_ui, click_element) are Windows-only.")
     if caps.get("display_server") == "headless":
         limitations.append("Screen, Mouse, Keyboard, and Window desktop tools require an interactive GUI session.")
+    if not caps.get("codebuddy", False):
+        limitations.append("CodeBuddy CLI is not installed on this host (codebuddy_run unavailable).")
+    if not caps.get("dev_server", False):
+        limitations.append(
+            "No SSH dev servers configured or ssh unavailable on this host (remote_* tools unavailable). "
+            "Configure allowed servers under Dashboard -> Security -> Allowed SSH Servers "
+            "(security.access_scope.allowed_ssh_servers)."
+        )
     return {
         "total_builtin_catalog": len(security.TOOL_CATALOG),
         "enabled_builtin_count": sum(len(v) for v in by_category.values()),

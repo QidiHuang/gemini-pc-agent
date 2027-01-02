@@ -186,13 +186,15 @@ async def run_m4_tests() -> int:
                 display_env={"session_type": "windows"},
                 which_fn=lambda _: None,
                 has_module_fn=lambda m: m == "playwright",
+                has_codebuddy=True,
+                has_dev_server=True,
             )
             win_avail = capabilities.filter_available_builtin_names(win_caps)
             check(
-                "L2: Windows profile supports UIA, GUI, and all 62 built-in tools",
+                "L2: Windows profile supports UIA, GUI, and all 70 built-in tools",
                 win_caps["uia"] and win_caps["screenshot"] and win_caps["clipboard"]
                 and win_caps["mouse_keyboard"] and win_caps["window_management"]
-                and len(win_avail) == 62,
+                and len(win_avail) == 70,
                 f"avail={len(win_avail)}",
             )
 
@@ -203,6 +205,8 @@ async def run_m4_tests() -> int:
                 display_env={"session_type": "x11", "display": ":0", "wayland_display": ""},
                 which_fn=lambda b: f"/usr/bin/{b}" if b in lin_x11_bins else None,
                 has_module_fn=lambda m: m in lin_x11_mods,
+                has_codebuddy=True,
+                has_dev_server=True,
             )
             x11_unavail = capabilities.unavailable_builtin_tools(x11_caps)
             check(
@@ -340,10 +344,13 @@ async def run_m4_tests() -> int:
             print("\n=== L3: MCP list_tools() & call_tool() Enforcement ===")
             if pos.IS_WINDOWS:
                 actual_win_tools = await mcp_server.mcp.list_tools()
+                actual_win_names = {t.name for t in actual_win_tools}
+                expected_win_names = set(capabilities.filter_available_builtin_names())
                 check(
-                    "L3: Windows retains all 62 built-in tools without regression",
-                    len(actual_win_tools) == 62 and {"inspect_ui", "click_element"}.issubset({t.name for t in actual_win_tools}),
-                    f"count={len(actual_win_tools)}",
+                    "L3: Windows list_tools() matches capability filter and includes UIA tools",
+                    actual_win_names == expected_win_names
+                    and {"inspect_ui", "click_element"}.issubset(actual_win_names),
+                    f"count={len(actual_win_names)}",
                 )
 
             with mock.patch.object(capabilities, "get_platform_capabilities", return_value=x11_caps):
